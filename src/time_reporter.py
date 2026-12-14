@@ -1,8 +1,14 @@
 """Generate the weekly time-tracking HTML report.
 
-Reads a time-log CSV (columns: employee_id, date, clock_in, clock_out) and an
-employees CSV (columns: employee_id, first_name, last_name, email), then
-renders a per-employee summary to `output/weekly_report.html`.
+Reads a time-log CSV (columns: employee_id, date, clock_in, clock_out) or the
+live sheet, and an employees CSV (columns: employee_id, first_name, last_name,
+email), then renders a per-employee summary to `output/weekly_report.html`.
+
+The hours are the ones the rest of the system counts. From the sheet that is
+Total_hours itself, as on the dashboard; from a CSV, which has no total, it is
+the pay rule in `hours_writer.payable_hours`. This report once totalled the
+raw clock span instead -- a fourth rule, which put 8.17 h where the payslip
+said 8 and summed a shift past midnight as -17 h.
 """
 from __future__ import annotations
 
@@ -12,11 +18,13 @@ import logging
 import os
 import sys
 from collections import defaultdict
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from jinja2 import Template
+
+from src.hours_writer import MAX_SHIFT_HOURS, payable_hours
 
 DEFAULT_TIME_LOG_CSV = "data/time_log.csv"
 DEFAULT_EMPLOYEES_CSV = "data/employees.csv"
@@ -34,15 +42,44 @@ def load_csv(path: str | os.PathLike[str]) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def _parse_time(value: str) -> time:
-    return datetime.strptime(value.strip(), "%H:%M").time()
+def shift_hours(row: dict) -> float:
+    """The hours one row counts for.
+
+    A row read from the sheet carries its Total_hours as `hours`, and that is
+    the record. Otherwise the pay rule is applied to the clock times; a span
+    it gives no total for raises, since inventing one is how a shift was once
+    billed twice.
+    """
+    if row.get("hours") is not None:
+        return float(row["hours"])
+    hours = payable_hours(
+        _normalize_time(row["clock_in"]), _normalize_time(row["clock_out"])
+    )
+    if hours is None:
+        raise ValueError(
+            f"no total for {row.get('date')} {row.get('employee_id')}: clock times "
+            f"{row['clock_in']!r} -> {row['clock_out']!r} are over "
+            f"{MAX_SHIFT_HOURS} h apart"
+        )
+    return hours
 
 
-def _hours_between(clock_in: str, clock_out: str) -> float:
-    in_t = _parse_time(clock_in)
-    out_t = _parse_time(clock_out)
-    delta_min = (out_t.hour * 60 + out_t.minute) - (in_t.hour * 60 + in_t.minute)
-    return round(delta_min / 60.0, 2)
+def price_rows(rows: Iterable[dict]) -> tuple[list[dict], int]:
+    """Give each CSV row its hours under the pay rule.
+
+    A row the rule gives no total for is left out and counted, the way
+    fill-hours reports and skips it, rather than failing the whole report.
+    Returns (rows, skipped_count).
+    """
+    priced: list[dict] = []
+    skipped = 0
+    for row in rows:
+        try:
+            priced.append({**row, "hours": shift_hours(row)})
+        except ValueError as exc:
+            log.warning("skipped: %s", exc)
+            skipped += 1
+    return priced, skipped
 
 
 def _normalize_date(value: str) -> str:
@@ -59,7 +96,9 @@ def _normalize_date(value: str) -> str:
 def _normalize_time(value: str) -> str:
     """Accept 24h ('17:05') or 12h with AM/PM ('5:05 PM') — return 24h HH:MM."""
     s = value.strip().upper().replace(".", "")  # tolerate 'A.M.' / 'P.M.'
-    for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p"):
+    # With seconds too: the clock's cells display as '6:12:00 PM', and the
+    # report used to die on the first row of the live sheet.
+    for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p", "%H:%M:%S", "%I:%M:%S %p", "%I:%M:%S%p"):
         try:
             return datetime.strptime(s, fmt).strftime("%H:%M")
         except ValueError:
@@ -76,11 +115,16 @@ def load_time_log_sheet(
     """Fetch the Practice 1 time log from a Google Sheet and adapt it.
 
     Practice 1 columns:  Date | Employee | Time_in | Time_out | Total_hours
-    Internal shape:      employee_id, date, clock_in, clock_out
+    Internal shape:      employee_id, date, clock_in, clock_out, hours
 
     `Employee` is matched against employees' first_name (case-insensitive).
     Unmatched names pass through as-is so they still appear in the report.
     Rows missing Time_in or Time_out (active sessions) are skipped.
+
+    `hours` is Total_hours, the record, exactly as the dashboard totals it. A
+    closed row whose Total_hours is blank or not a number is skipped and
+    counted, never derived from the clock times -- that fabrication once
+    billed a shift twice. The dashboard's Data Health page names those rows.
 
     Returns (rows, skipped_count).
     """
@@ -106,6 +150,15 @@ def load_time_log_sheet(
             skipped += 1
             continue
 
+        try:
+            hours = float(str(row.get("Total_hours", "")).strip())
+        except ValueError:
+            skipped += 1
+            continue
+        if hours < 0:
+            skipped += 1
+            continue
+
         emp_value = str(row.get("Employee", "")).strip()
         emp_id = name_to_id.get(emp_value.lower(), emp_value)
 
@@ -113,11 +166,24 @@ def load_time_log_sheet(
             {
                 "employee_id": emp_id,
                 "date": _normalize_date(str(row.get("Date", ""))),
-                "clock_in": _normalize_time(time_in),
-                "clock_out": _normalize_time(time_out),
+                "clock_in": _display_time(time_in),
+                "clock_out": _display_time(time_out),
+                "hours": hours,
             }
         )
     return adapted, skipped
+
+
+def _display_time(value: str) -> str:
+    """24-hour HH:MM where the cell can be read, else the cell as typed.
+
+    Only shown, never counted -- the row's hours come from Total_hours -- so
+    an odd clock time is no reason to drop a recorded shift from the report.
+    """
+    try:
+        return _normalize_time(value)
+    except ValueError:
+        return value.strip()
 
 
 def summarize(
@@ -129,7 +195,7 @@ def summarize(
 
     grouped: dict[str, list[dict]] = defaultdict(list)
     for row in time_log:
-        hours = _hours_between(row["clock_in"], row["clock_out"])
+        hours = shift_hours(row)
         grouped[row["employee_id"]].append(
             {
                 "date": row["date"],
@@ -168,7 +234,7 @@ def daily_totals(time_log: Iterable[dict[str, str]]) -> list[dict]:
     """
     by_date: dict[str, float] = defaultdict(float)
     for row in time_log:
-        by_date[row["date"]] += _hours_between(row["clock_in"], row["clock_out"])
+        by_date[row["date"]] += shift_hours(row)
 
     if not by_date:
         return []
@@ -792,10 +858,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         except FileNotFoundError as exc:
             print(f"error: input CSV not found: {exc.filename}", file=sys.stderr)
             return EXIT_BAD_INPUT
+        try:
+            time_log, skipped_sheet_rows = price_rows(time_log)
+        except (KeyError, ValueError) as exc:
+            print(f"error: unreadable time log row: {exc}", file=sys.stderr)
+            return EXIT_BAD_INPUT
 
     if not time_log:
         skip_note = (
-            f" ({skipped_sheet_rows} incomplete row(s) skipped)"
+            f" ({skipped_sheet_rows} row(s) left out: still open, or no total to count)"
             if skipped_sheet_rows
             else ""
         )
@@ -815,7 +886,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     total_entries = sum(s["days_worked"] for s in summaries)
     skip_note = (
-        f" ({skipped_sheet_rows} incomplete row(s) skipped)"
+        f" ({skipped_sheet_rows} row(s) left out: still open, or no total to count)"
         if skipped_sheet_rows
         else ""
     )

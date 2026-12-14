@@ -4,11 +4,11 @@ The dashboard authenticates read-only against the sheet, so it can flag a row
 whose Total_hours was never written but it cannot fix one. This repo's
 `SheetsClient` holds read/write credentials, so the write-back lives here.
 
-What it writes is *payable* hours, not raw clock time. Looking at the live
-sheet, the recorded figure is consistently the clock span minus a break and
-then rounded down -- a 5 h 51 m shift is written as "5". Writing the raw span
-instead would overpay every row it touched, so the break and rounding are
-explicit flags with the observed policy as the default.
+What it writes is the pay rule's figure, exactly what the clock itself would
+have written: every clocked hour, rounded to the hour, up from 40 minutes past
+-- and nothing at all for a span the clock refuses to total. The rule is held
+to tests/fixtures/pay-rule.cases.json, the same cases the dashboard and the
+n8n Decide node are held to.
 
 Nothing is written unless `--apply` is passed. The default is a dry run that
 prints exactly what it would do, because this edits a payroll record.
@@ -36,9 +36,12 @@ SHEET_RANGE = "A:E"
 # Minutes past the hour at which the total rounds up instead of down.
 ROUND_UP_AT_MINUTES = 40
 
-# No shift here runs longer than this. A computed span beyond it means the
-# clock times are unusable, not that somebody worked sixteen hours.
-MAX_SHIFT_HOURS = 16
+# Longest span the clock will total -- STALE_SHIFT_HOURS in the n8n Decide
+# node. Past it a row is a forgotten clock-out, and the clock leaves its total
+# blank for a person: a 2:26 AM scan closed at 4:58 PM once wrote 14 hours
+# nobody worked. This was 16, so this command would have written exactly that
+# 14 back into the cell the clock had refused to fill.
+MAX_SHIFT_HOURS = 12
 
 # A cap so a misconfigured run can't rewrite the whole sheet in one go.
 DEFAULT_MAX_WRITES = 200
@@ -80,9 +83,10 @@ def payable_hours(time_in: str, time_out: str) -> float | None:
 
     Every clocked hour is paid, rounded to the hour and rounding up from 40
     minutes past. This mirrors `computeTotalHours` in the n8n Decide node and
-    `expectedShiftHours` in the dashboard's lib/reconcile.ts. All three must
-    agree: this one deducted a one-hour break long after the other two stopped
-    doing so, which would have written figures the dashboard flags as wrong.
+    `expectedShiftHours` in the dashboard's lib/reconcile.ts, and all three are
+    held to tests/fixtures/pay-rule.cases.json: this one deducted a one-hour
+    break long after the other two stopped, which would have written figures
+    the dashboard flags as wrong.
     """
     start = parse_time_of_day(time_in)
     end = parse_time_of_day(time_out)
@@ -91,9 +95,11 @@ def payable_hours(time_in: str, time_out: str) -> float | None:
 
     minutes = end - start
     # Both cells carry the same date, so a shift past midnight reads negative.
-    if minutes <= 0:
+    # Zero is not that: in and out in the same minute is a double tap, which
+    # the clock totals as 0, not a 24-hour shift.
+    if minutes < 0:
         minutes += 24 * 60
-    if minutes <= 0 or minutes > MAX_SHIFT_HOURS * 60:
+    if minutes > MAX_SHIFT_HOURS * 60:
         return None
 
     base, rest = divmod(minutes, 60)
@@ -168,27 +174,33 @@ def build_plan(
         if not time_out:
             continue  # still clocked in; nothing to total yet
 
-        computed = payable_hours(time_in, time_out)
-        if computed is None:
-            if not current:
-                skipped.append(
-                    f"row {sheet_row}: {date} {employee} — "
-                    f"can't read clock times ({time_in!r} → {time_out!r})"
-                )
-            continue
-
         if current:
-            if not overwrite:
-                continue
             try:
-                if abs(float(current) - computed) < 0.005:
-                    continue  # already agrees
+                figure = float(current)
             except ValueError:
+                # Reported even without --overwrite: the dashboard reads text
+                # here as no figure and flags the row, and silence had this
+                # command claiming every row already had a total.
                 skipped.append(
                     f"row {sheet_row}: {date} {employee} — "
                     f"existing Total_hours {current!r} isn't a number, left alone"
                 )
                 continue
+            if not overwrite:
+                continue
+
+        computed = payable_hours(time_in, time_out)
+        if computed is None:
+            if not current:
+                skipped.append(
+                    f"row {sheet_row}: {date} {employee} — no total: clock times "
+                    f"unreadable or over {MAX_SHIFT_HOURS} h apart "
+                    f"({time_in!r} → {time_out!r}), settle it by hand"
+                )
+            continue
+
+        if current and abs(figure - computed) < 0.005:
+            continue  # already agrees
 
         updates.append(Update(sheet_row, date, employee, current, computed))
 
@@ -268,6 +280,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     load_dotenv()
 
+    # Windows gives a redirected stdout the ANSI code page, which has no arrow:
+    # `fill-hours > plan.txt` died on the first skipped row before printing
+    # the plan. A substituted character beats losing the whole report.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     args = _build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -311,13 +330,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(
         f"Rule: every clocked hour, rounded to the hour "
-        f"(up from {ROUND_UP_AT_MINUTES} min past)"
+        f"(up from {ROUND_UP_AT_MINUTES} min past); no total past {MAX_SHIFT_HOURS} h"
     )
     print(f"Mode: {'blank cells and disagreements' if args.overwrite else 'blank cells only'}")
     print()
 
     if not updates:
-        print("Nothing to write — every row already has a total.")
+        print(
+            "Nothing to write."
+            if skipped
+            else "Nothing to write — every closed row already has a total."
+        )
         if skipped:
             print()
             print(format_plan(updates, skipped))

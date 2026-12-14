@@ -126,7 +126,9 @@ class TestBuildPlan:
         updates, skipped = build_plan(rows)
         assert updates == []
         assert len(skipped) == 1
-        assert "can't read clock times" in skipped[0]
+        # Names both reasons a span gives no total -- unreadable, or past the
+        # clock's twelve hours -- since the row alone can't say which.
+        assert "unreadable or over 12 h apart" in skipped[0]
 
     def test_ignores_blank_spacer_rows(self):
         # Header is sheet row 1, the spacer is row 2, so the data row is row 3.
@@ -149,6 +151,32 @@ class TestBuildPlan:
         updates, skipped = build_plan(rows, overwrite=True)
         assert updates == []
         assert "isn't a number" in skipped[0]
+
+    def test_reports_a_non_numeric_total_even_without_overwrite(self):
+        # The dashboard reads text in Total_hours as no figure and flags the
+        # row. Passing over it in silence had this command answer "every row
+        # already has a total" about the very row the dashboard was raising.
+        rows = [HEADER, ["2026-08-14", "Ivan", "6:00 PM", "11:00 PM", "n/a"]]
+        updates, skipped = build_plan(rows)
+        assert updates == []
+        assert "isn't a number" in skipped[0]
+
+    def test_never_totals_a_shift_open_past_twelve_hours(self):
+        # The clock leaves these blank on purpose -- a 2:26 AM scan closed at
+        # 4:58 PM once wrote 14 hours nobody worked. With a 16-hour cap this
+        # command would have written that 14 straight back in.
+        rows = [HEADER, ["2026-08-14", "Ivan", "2:26 AM", "4:58 PM", ""]]
+        updates, skipped = build_plan(rows)
+        assert updates == []
+        assert "row 2" in skipped[0]
+
+    def test_writes_zero_for_a_double_tap(self):
+        # In and out in the same minute is 0 hours, as the clock writes it,
+        # not a 24-hour shift refused as unreadable.
+        rows = [HEADER, ["2026-08-14", "Ivan", "6:00 PM", "6:00 PM", ""]]
+        updates, skipped = build_plan(rows)
+        assert [u.proposed for u in updates] == [0.0]
+        assert skipped == []
 
     def test_fills_with_the_clocked_hours(self):
         rows = [HEADER, ["2026-08-14", "Ivan", "6:00 PM", "11:00 PM", ""]]
@@ -247,3 +275,47 @@ class TestCli:
         )
         assert rc == hours_writer.EXIT_BAD_INPUT
         assert "exceeds --max-writes" in capsys.readouterr().err
+
+    def _serve(self, monkeypatch, rows):
+        class FakeClient:
+            def get_worksheet_title(self, *a, **k):
+                return "Sheet1"
+
+            def read_range(self, *a, **k):
+                return rows
+
+            def update_cells(self, *a, **k):  # pragma: no cover - must not run
+                raise AssertionError("dry run must not write")
+
+        import src.sheets_client as sc
+
+        monkeypatch.setattr(sc, "SheetsClient", lambda *a, **k: FakeClient())
+
+    def test_does_not_claim_every_row_has_a_total_when_one_is_blank(self, monkeypatch, capsys):
+        # Live row 43: closed, blank, 22h53m apart. Nothing can be written for
+        # it, but "every row already has a total" was simply untrue.
+        self._serve(monkeypatch, [HEADER, ["2026-10-21", "Jeremy", "10:13:00 PM", "9:06:00 PM", ""]])
+        rc = hours_writer.main(["--time-log-sheet-id", "abc"])
+        out = capsys.readouterr().out
+        assert rc == hours_writer.EXIT_OK
+        assert "every row already has a total" not in out
+        assert "row 2" in out
+
+    def test_survives_a_console_that_cannot_print_its_symbols(self, monkeypatch):
+        # Windows gives a redirected stdout the ANSI code page, which has no
+        # arrow: `fill-hours > plan.txt` crashed on the first skipped row --
+        # and the live sheet has one -- before printing the plan.
+        import io
+        import sys
+
+        buf = io.BytesIO()
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(buf, encoding="cp1252"))
+        self._serve(monkeypatch, [
+            HEADER,
+            ["2026-10-21", "Jeremy", "10:13:00 PM", "9:06:00 PM", ""],
+            ["2026-10-22", "Ivan", "6:00 PM", "11:00 PM", ""],
+        ])
+        rc = hours_writer.main(["--time-log-sheet-id", "abc"])
+        sys.stdout.flush()
+        assert rc == hours_writer.EXIT_OK
+        assert "E3" in buf.getvalue().decode("cp1252")

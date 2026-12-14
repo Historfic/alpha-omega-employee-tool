@@ -64,18 +64,37 @@ behind once: it went on deducting a one-hour break long after the other two
 stopped, and would have written figures the dashboard immediately flags as
 wrong.
 
+**All three are held to `tests/fixtures/pay-rule.cases.json`.** The file is
+identical in this repo and the dashboard's; `tests/test_pay_rule.py` checks
+`payable_hours` and `fill-hours` against every case and fails if the
+dashboard's copy differs (it skips that check when the sibling repo isn't
+checked out, as in CI). The dashboard's suite runs the export's actual `Decide`
+code against the same cases. To change the rule: edit the cases in both files,
+then make all three pass.
+
 The rule: **every clocked hour, rounded to the hour, rounding up from 40
-minutes past.** No fixed shift length, no cap. Hours are flexible against a
-five-hour target, so clocking in early and out early is a normal day.
+minutes past — and no total past twelve hours.** No fixed shift length. Hours
+are flexible against a five-hour target, so clocking in early and out early is
+a normal day. Past `MAX_SHIFT_HOURS` (12, `STALE_SHIFT_HOURS` in `Decide`) a
+row is a forgotten clock-out: the clock leaves the total blank and this
+command must too. It was 16 here once, which would have written a 14-hour
+total straight back into a cell the clock had refused to fill. In and out in
+the same minute is 0 hours, not 24.
 
 **A bare `10:00` is 24-hour time**, not an evening clock-out. `parse_time_of_day`
-reads it as 10 AM, which against an evening clock-in gives a negative span and
-returns `None` rather than a guess. This is the trap behind the original
-double-billing bug.
+reads it as 10 AM; against a 6 PM clock-in that is sixteen hours, past the
+cap, so `None` rather than a guess. (Under the old 16-hour cap that exact case
+paid 16.) This is the trap behind the original double-billing bug.
 
 **A shift crossing midnight reads as a negative span**, because both clock
 times carry the same sheet date. Add a day, capped at `MAX_SHIFT_HOURS` —
 beyond that it is bad data, not a long shift.
+
+**`report` counts what the sheet counts.** From the sheet, a row's hours are its
+`Total_hours`, exactly as the dashboard totals them; a blank total is left out
+and counted, never derived. From a CSV, which has no total, `payable_hours` is
+applied. It once summed the raw clock span — a fourth rule, with overnight
+shifts as negative hours — and crashed on the live sheet's `6:12:00 PM`.
 
 **A spacer row still consumes its sheet row number.** `build_plan` counts rows
 positionally; skipping a blank one would land every write below it a row off.
@@ -89,7 +108,9 @@ command:
 - **Never touch an open shift.** No `Time_out` means there is nothing to total.
 - **Never overwrite a typed figure** unless `--overwrite` is passed. A number
   someone entered is a human decision and outranks anything computed.
-- **Never guess** at unreadable clock times — report and skip.
+- **Never guess** at unreadable clock times, or spans past twelve hours —
+  report and skip. Every row it skips that the dashboard flags is listed, so
+  the two name the same rows.
 - **Never exceed `--max-writes`** (default 200), so a misconfigured run cannot
   rewrite the sheet.
 

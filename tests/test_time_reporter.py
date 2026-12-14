@@ -4,29 +4,65 @@ from __future__ import annotations
 import pytest
 
 from src.time_reporter import (
-    _hours_between,
     _normalize_date,
     _normalize_time,
     daily_totals,
     load_time_log_sheet,
+    price_rows,
+    shift_hours,
     summarize,
 )
 
 
-# ---------------------------------------------------------------- _hours_between
+# ---------------------------------------------------------------- shift_hours
+#
+# The report used to total the raw clock span -- 8.17 h for 08:55-17:05, and
+# -17 h for a shift past midnight -- a fourth rule beside the three the clock,
+# the dashboard and fill-hours share. It now counts what the sheet counts.
 
-class TestHoursBetween:
+class TestShiftHours:
+    def _row(self, clock_in, clock_out, **extra):
+        return {"employee_id": "001", "date": "2026-05-11",
+                "clock_in": clock_in, "clock_out": clock_out, **extra}
+
     def test_basic_full_hours(self):
-        assert _hours_between("09:00", "17:00") == 8.0
+        assert shift_hours(self._row("09:00", "17:00")) == 8.0
 
-    def test_includes_minutes(self):
-        assert _hours_between("08:55", "17:05") == pytest.approx(8.17, abs=0.01)
+    def test_rounds_like_the_pay_rule(self):
+        # 8h10m pays 8, as the clock writes it; 8.17 was a figure no payslip
+        # ever carried.
+        assert shift_hours(self._row("08:55", "17:05")) == 8.0
+        assert shift_hours(self._row("09:00", "17:40")) == 9.0
 
     def test_zero_when_same(self):
-        assert _hours_between("10:30", "10:30") == 0.0
+        assert shift_hours(self._row("10:30", "10:30")) == 0.0
 
-    def test_short_shift(self):
-        assert _hours_between("12:00", "12:30") == 0.5
+    def test_short_shift_pays_nothing_under_40_minutes(self):
+        assert shift_hours(self._row("12:00", "12:30")) == 0.0
+
+    def test_counts_through_midnight(self):
+        # This was -17 h, and dragged the employee's week down with it.
+        assert shift_hours(self._row("20:00", "03:00")) == 7.0
+
+    def test_a_sheet_total_outranks_the_clock(self):
+        # Total_hours is the record. Live row 27 reads 5 against a clock that
+        # says 6h26m; the report says what the sheet and the dashboard say.
+        assert shift_hours(self._row("17:04", "23:30", hours=5.0)) == 5.0
+
+    def test_refuses_a_span_the_clock_would_not_total(self):
+        with pytest.raises(ValueError, match="12 h"):
+            shift_hours(self._row("02:26", "16:58"))
+
+
+class TestPriceRows:
+    def test_skips_and_counts_rows_with_no_total(self):
+        rows = [
+            {"employee_id": "001", "date": "2026-05-11", "clock_in": "09:00", "clock_out": "17:00"},
+            {"employee_id": "001", "date": "2026-05-12", "clock_in": "02:26", "clock_out": "16:58"},
+        ]
+        priced, skipped = price_rows(rows)
+        assert [r["hours"] for r in priced] == [8.0]
+        assert skipped == 1
 
 
 # ---------------------------------------------------------------- _normalize_date
@@ -74,6 +110,12 @@ class TestNormalizeTime:
     def test_case_insensitive(self):
         assert _normalize_time("10:40 am") == "10:40"
         assert _normalize_time("10:40 pm") == "22:40"
+
+    def test_with_seconds_as_the_live_sheet_shows_them(self):
+        # The clock's cells display as 6:12:00 PM. Without this the report
+        # died on the first row of the live sheet.
+        assert _normalize_time("6:12:00 PM") == "18:12"
+        assert _normalize_time("18:12:00") == "18:12"
 
     def test_invalid_raises(self):
         with pytest.raises(ValueError, match="unrecognized time format"):
@@ -214,7 +256,7 @@ class TestLoadTimeLogSheet:
     def test_normalizes_practice1_shape(self):
         client = _StubClient(rows=[
             {"Date": "05/11/2026", "Employee": "Ivan", "Time_in": "08:30 AM",
-             "Time_out": "05:00 PM", "Total_hours": ""},
+             "Time_out": "05:00 PM", "Total_hours": 8},
         ])
         employees = [{"employee_id": "001", "first_name": "Ivan", "last_name": "Quinola"}]
         rows, skipped = load_time_log_sheet(client, "sid", 0, employees)
@@ -225,13 +267,64 @@ class TestLoadTimeLogSheet:
             "date": "2026-05-11",
             "clock_in": "08:30",
             "clock_out": "17:00",
+            "hours": 8.0,
         }
+
+    def test_reads_the_live_sheet_formats(self):
+        # Seconds on the clock's own cells, ISO and US dates side by side --
+        # all on the live sheet. The first of them used to crash the report.
+        client = _StubClient(rows=[
+            {"Date": "08/17/2026", "Employee": "Ivan", "Time_in": "6:12:00 PM",
+             "Time_out": "11:00:00 PM", "Total_hours": 5},
+            {"Date": "2026-09-29", "Employee": "Ivan", "Time_in": "7:12:00 PM",
+             "Time_out": "11:01 PM", "Total_hours": 4},
+        ])
+        rows, skipped = load_time_log_sheet(client, "sid", 0, employees=[])
+        assert skipped == 0
+        assert [(r["clock_in"], r["hours"]) for r in rows] == [("18:12", 5.0), ("19:12", 4.0)]
+
+    def test_counts_the_sheets_figure_not_the_clocks(self):
+        # Live row 27: the clock says 6h26m, the sheet says 5. The report
+        # must total what the dashboard totals.
+        client = _StubClient(rows=[
+            {"Date": "2026-10-05", "Employee": "Ivan", "Time_in": "5:04:00 PM",
+             "Time_out": "11:30:00 PM", "Total_hours": 5},
+        ])
+        rows, _ = load_time_log_sheet(client, "sid", 0, employees=[])
+        assert rows[0]["hours"] == 5.0
+
+    def test_never_derives_a_blank_total(self):
+        # A blank Total_hours stays blank: deriving it from the clock is what
+        # once billed a shift twice. The row is left out and counted, and the
+        # dashboard's Data Health page names it.
+        client = _StubClient(rows=[
+            {"Date": "11/01/2026", "Employee": "Ivan", "Time_in": "4:00 PM",
+             "Time_out": "9:00 PM", "Total_hours": ""},
+            {"Date": "2026-10-21", "Employee": "Jeremy", "Time_in": "10:13:00 PM",
+             "Time_out": "9:06:00 PM", "Total_hours": ""},
+            {"Date": "2026-10-22", "Employee": "Ivan", "Time_in": "6:00 PM",
+             "Time_out": "11:00 PM", "Total_hours": "n/a"},
+        ])
+        rows, skipped = load_time_log_sheet(client, "sid", 0, employees=[])
+        assert rows == []
+        assert skipped == 3
+
+    def test_counts_a_written_zero(self):
+        # The clock writes 0 for a shift under 40 minutes. It is a figure.
+        client = _StubClient(rows=[
+            {"Date": "2026-10-22", "Employee": "Ivan", "Time_in": "6:00 PM",
+             "Time_out": "6:20 PM", "Total_hours": 0},
+        ])
+        rows, skipped = load_time_log_sheet(client, "sid", 0, employees=[])
+        assert skipped == 0
+        assert rows[0]["hours"] == 0.0
 
     def test_skips_rows_missing_time_out(self):
         client = _StubClient(rows=[
             {"Date": "05/11/2026", "Employee": "Ivan", "Time_in": "08:30 AM", "Time_out": ""},
             {"Date": "05/11/2026", "Employee": "Daniel", "Time_in": "", "Time_out": "05:00 PM"},
-            {"Date": "05/11/2026", "Employee": "Ivan", "Time_in": "08:30 AM", "Time_out": "05:00 PM"},
+            {"Date": "05/11/2026", "Employee": "Ivan", "Time_in": "08:30 AM", "Time_out": "05:00 PM",
+             "Total_hours": 8},
         ])
         rows, skipped = load_time_log_sheet(client, "sid", 0, employees=[])
         assert skipped == 2
@@ -241,7 +334,7 @@ class TestLoadTimeLogSheet:
         # No match in employees -> use the raw name as employee_id.
         client = _StubClient(rows=[
             {"Date": "05/11/2026", "Employee": "Mystery", "Time_in": "09:00 AM",
-             "Time_out": "05:00 PM"},
+             "Time_out": "05:00 PM", "Total_hours": 8},
         ])
         rows, _ = load_time_log_sheet(client, "sid", 0, employees=[])
         assert rows[0]["employee_id"] == "Mystery"
@@ -249,7 +342,7 @@ class TestLoadTimeLogSheet:
     def test_employee_name_match_is_case_insensitive(self):
         client = _StubClient(rows=[
             {"Date": "05/11/2026", "Employee": "IVAN", "Time_in": "09:00 AM",
-             "Time_out": "05:00 PM"},
+             "Time_out": "05:00 PM", "Total_hours": 8},
         ])
         employees = [{"employee_id": "001", "first_name": "Ivan", "last_name": "Q"}]
         rows, _ = load_time_log_sheet(client, "sid", 0, employees)

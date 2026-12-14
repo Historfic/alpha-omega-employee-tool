@@ -116,7 +116,7 @@ Common flags:
 |---|---|
 | `--csv` / `--time-log` / `--employees` | Override the input CSV path |
 | `--sheet-id` / `--sheet-gid` *(qr only)* | Read employees from a Google Sheet instead of CSV. `--sheet-gid` is the worksheet ID from `#gid=` in the sheet URL. |
-| `--time-log-sheet-id` / `--time-log-sheet-gid` *(report only)* | Read the Practice 1 time log from a Google Sheet. Columns expected: `Date \| Employee \| Time_in \| Time_out \| Total_hours`. Rows with empty `Time_out` (active sessions) are skipped. |
+| `--time-log-sheet-id` / `--time-log-sheet-gid` *(report only)* | Read the Practice 1 time log from a Google Sheet. Columns expected: `Date \| Employee \| Time_in \| Time_out \| Total_hours`. Each row counts its `Total_hours`, as the dashboard does. Rows still open, or closed with a blank or non-numeric total, are left out and counted — never totalled from the clock times. (From a CSV, which has no total, the pay rule is applied.) |
 | `-o` / `--output` | Override the output path |
 | `-v` / `--verbose` | Debug-level logging |
 | `-h` / `--help` | Show usage and exit |
@@ -137,9 +137,15 @@ python main.py fill-hours --apply
 
 It writes every clocked hour, rounded to the hour and rounding up from 40
 minutes past — the same rule the n8n workflow applies when someone scans out.
+Past twelve hours it writes nothing, as the clock writes nothing: a row open
+that long is a forgotten clock-out for a person to settle.
+
 That rule lives in three places (here, the workflow's `Decide` node, and the
 dashboard's `lib/reconcile.ts`) and all three must agree, or the sheet and the
-screen disagree about pay.
+screen disagree about pay. They are held to one set of cases,
+`tests/fixtures/pay-rule.cases.json`, kept identical in this repo and the
+dashboard's; each suite fails if its copy of the rule, or the other repo's
+copy of the cases, has drifted.
 
 | Flag | Purpose |
 |---|---|
@@ -149,7 +155,9 @@ screen disagree about pay.
 | `--time-log-sheet-id` / `--time-log-sheet-gid` | Which sheet and tab. Default to `$TIME_LOG_SHEET_ID` / `$TIME_LOG_SHEET_GID`. |
 
 Rows are left alone when the shift is still open (no `Time_out`), when the
-clock times can't be read, or when `Total_hours` already holds a value.
+clock times can't be read or are more than twelve hours apart, or when
+`Total_hours` already holds a value. Every skipped row that the dashboard
+would flag is listed, so the two always name the same rows.
 
 For both tools, the source defaults to **Sheets** if the relevant `*_SHEET_ID`
 env var is set in `.env` (or the environment); otherwise it falls back to the

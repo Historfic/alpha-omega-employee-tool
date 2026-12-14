@@ -1,0 +1,50 @@
+{
+  "about": [
+    "The Alpha Omega pay rule as data: what Total_hours must read for a shift.",
+    "Every copy of the rule is checked against these cases -- expectedShiftHours",
+    "in alpha-omega-dashboard-v2, payable_hours in alpha-omega-employee-tool, and",
+    "the Decide node of the n8n workflow 'A&O Clock Log' (through its export in",
+    "alpha-omega-employee-tool/docs/n8n). Both repos carry an identical copy of",
+    "this file at tests/fixtures/pay-rule.cases.json, and each suite fails if",
+    "the two have drifted. Change a case in both, then make all three pass.",
+    "hours: null means no total can be given -- the clock leaves the cell blank",
+    "and the dashboard flags the row for a person to settle."
+  ],
+  "roundUpAtMinutes": 40,
+  "maxShiftMinutes": 720,
+  "cases": [
+    { "in": "6:00 PM", "out": "11:00 PM", "hours": 5, "why": "the five-hour target, worked exactly" },
+    { "in": "6:00 PM", "out": "9:00 PM", "hours": 3, "why": "every clocked hour is paid; there is no minimum" },
+    { "in": "3:00 PM", "out": "11:00 PM", "hours": 8, "why": "no cap at the target" },
+
+    { "in": "6:00 PM", "out": "9:39 PM", "hours": 3, "why": "39 minutes past the hour rounds down" },
+    { "in": "6:00 PM", "out": "9:40 PM", "hours": 4, "why": "40 minutes past the hour rounds up" },
+    { "in": "6:00 PM", "out": "6:39 PM", "hours": 0, "why": "under 40 minutes in all pays nothing -- written as 0, not left blank" },
+    { "in": "6:00 PM", "out": "6:40 PM", "hours": 1, "why": "40 minutes pays the hour" },
+    { "in": "6:12 PM", "out": "11:00 PM", "hours": 5, "why": "live row: 4h48m" },
+    { "in": "4:30 PM", "out": "11:03 PM", "hours": 6, "why": "live row: 6h33m, early arrival paid" },
+    { "in": "5:04 PM", "out": "11:30 PM", "hours": 6, "why": "live row: 6h26m (the sheet says 5, written under an older capped rule)" },
+
+    { "in": "8:00 PM", "out": "3:00 AM", "hours": 7, "why": "crosses midnight: both cells carry the clock-in date" },
+    { "in": "6:00 PM", "out": "12:03 AM", "hours": 6, "why": "no cliff at midnight" },
+    { "in": "11:30 PM", "out": "2:00 AM", "hours": 2, "why": "a shift started late at night" },
+
+    { "in": "6:00 PM", "out": "6:00 PM", "hours": 0, "why": "in and out in the same minute is a double tap, not a 24-hour shift" },
+
+    { "in": "6:00 AM", "out": "6:00 PM", "hours": 12, "why": "exactly twelve hours is still a shift" },
+    { "in": "6:00 AM", "out": "6:01 PM", "hours": null, "why": "past twelve hours the clock calls it a forgotten clock-out and leaves the total blank" },
+    { "in": "2:26 AM", "out": "4:58 PM", "hours": null, "why": "the real incident: 14h32m that nobody worked was once paid" },
+    { "in": "10:13 PM", "out": "9:06 PM", "hours": null, "why": "live row: open overnight, closed the next evening (22h53m)" },
+    { "in": "6:00 AM", "out": "5:00 AM", "hours": null, "why": "23 hours after the midnight adjustment" },
+    { "in": "6:00 PM", "out": "10:00", "hours": null, "why": "a bare 10:00 is 24-hour time (10 AM), never a guessed 10 PM" },
+
+    { "in": "6:12:00 PM", "out": "11:00:00 PM", "hours": 5, "why": "the sheet displays the clock's times with seconds" },
+    { "in": "18:00", "out": "23:00", "hours": 5, "why": "24-hour times" },
+    { "in": "6:00 pm", "out": "11:00 Pm", "hours": 5, "why": "the AM/PM marker in any case" },
+
+    { "in": "", "out": "11:00 PM", "hours": null, "why": "no clock-in" },
+    { "in": "6:00 PM", "out": "", "hours": null, "why": "still open: nothing to total yet" },
+    { "in": "not a time", "out": "11:00 PM", "hours": null, "why": "unreadable" },
+    { "in": "25:00", "out": "11:00 PM", "hours": null, "why": "no such hour" }
+  ]
+}
