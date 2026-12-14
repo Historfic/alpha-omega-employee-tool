@@ -36,19 +36,32 @@ the hours, and builds the HTML the worker sees on their phone.
 
 ## How hours are counted
 
-The sheet does **not** record how long a shift ran. It records whether the
-shift was completed:
+`computeTotalHours` in `Decide` pays every hour on the clock, against a
+five-hour target that is advice, not a cap:
 
 | Condition | `Total_hours` |
 |---|---|
-| Worked 4h30m or more | **5** — the full shift, however long it actually ran |
-| Shorter than that | rounded to the hour, up only at 40+ min past, capped at 5 |
-| Clocked out after midnight | overtime: actual rounded hours, uncapped |
+| Up to 12 hours on the clock | clock-out minus clock-in, rounded to the hour — up from 40 min past (4h39m → 4, 4h40m → 5) |
+| Under 40 minutes in all, or a double tap | **0** — a figure, not a blank |
+| Clocked out after midnight | counted straight through; no cliff |
+| Open more than 12 hours (`STALE_SHIFT_HOURS`) | **blank** — a forgotten clock-out. The row still closes, so the next scan isn't locked out, and the dashboard flags it for a person to settle |
 
-This matters for anything reading the sheet. Comparing `Total_hours` against
-the raw clock span will disagree on every shift longer than five hours — not
-because the sheet is wrong, but because it is recording something else. The
-dashboard's cross-check mirrors the rule above rather than the span.
+Hours are counted **to the minute**, because the minute is all the sheet keeps:
+`Decide` takes `now` with `startOf('minute')`, so the total is worked out from
+exactly the `Time_out` it writes. It used the seconds until December 2026, and
+a clock-out at 4h39m45s paid 5 against a row that reads 4h39m — the dashboard
+then flagged the clock's own figure as wrong.
+
+(An older version of this table described a fixed five-hour shift. That rule
+is gone; rows written under it still read 5 against longer clock spans, and
+the dashboard lists them as rows the rule can't explain.)
+
+This rule has two other copies — `expectedShiftHours` in the dashboard and
+`payable_hours` in this repo's `fill-hours` — and all three are held to one
+table of cases, `tests/fixtures/pay-rule.cases.json`, in both repos. The
+dashboard's suite executes this export's `Decide` code against those cases, so
+**re-export after any change to `Decide`**: a stale copy here tests the wrong
+code.
 
 ## Emergency hours are gone
 
