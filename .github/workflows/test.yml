@@ -32,5 +32,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # `python -m pytest`, not bare `pytest`: only the module form puts the
+      # repo root on sys.path, and without it `import src` fails in every test
+      # file. Bare `pytest` here meant CI never ran a single test from the day
+      # it was added -- every run died at collection.
       - name: Run pytest
-        run: pytest -v
+        run: python -m pytest -v
