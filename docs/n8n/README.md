@@ -9,10 +9,10 @@ A sanitized export lives here so the logic is version-controlled and readable
 without n8n access. It is a copy for reference — **n8n remains the source of
 truth**, and editing this file changes nothing.
 
-> **On the `feat/clock-app` branch these exports are ahead of n8n.** They hold
-> the Clock app's changes (below), written by `clock_app_patch.py` and tested
-> by the dashboard's suite, but not yet applied to the live workflows. Merge
-> this branch only after applying them; see *Applying the Clock app changes*.
+> The Clock app's changes (below) were applied to both live workflows on
+> 2026-12-18 with `clock_app_patch.py`, after the `Employees` F:G headers and
+> the `Clock_Audit` tab were added. A re-export then matched these files in
+> every node and every line of code.
 
 ## How a scan becomes a row
 
@@ -152,6 +152,9 @@ sheet at write time so two phones racing for one person can't both win — and
 writes A:E only.
 
 ### Applying the Clock app changes
+
+Done on 2026-12-18; kept as the record of how, and for a rebuild.
+
 
 1. In the sheet: add headers **F `phone`** and **G `phone_linked`** to
    `Employees`, and a tab **`Clock_Audit`** with the eight headers above.
