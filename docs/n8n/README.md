@@ -9,6 +9,11 @@ A sanitized export lives here so the logic is version-controlled and readable
 without n8n access. It is a copy for reference — **n8n remains the source of
 truth**, and editing this file changes nothing.
 
+> **On the `feat/clock-app` branch these exports are ahead of n8n.** They hold
+> the Clock app's changes (below), written by `clock_app_patch.py` and tested
+> by the dashboard's suite, but not yet applied to the live workflows. Merge
+> this branch only after applying them; see *Applying the Clock app changes*.
+
 ## How a scan becomes a row
 
 ```
@@ -103,6 +108,65 @@ PINs may start with 0. Sheets keeps a typed `0482` as the number 482, so the
 roster workflow writes PINs as text and `Decide` pads a short stored value back
 to four digits. A blank cell never matches.
 
+## The Clock app (app mode)
+
+The dashboard's `/clock` page puts the clock on each person's own phone: link
+the phone once with a PIN, then one button. It reaches this same workflow, so
+every punch is still checked and written here.
+
+| Request | What happens |
+|---|---|
+| `via=app`, header `x-clock-token` matching `CLOCK_TOKEN`, `employee_id`, `action` | **app mode**: the person is taken from `employee_id` (compared as a number); any `pin` is ignored; no confirm page — the phone asked already. Answered in JSON by **Respond App** |
+| the same with `audit_only=1` | nothing punched: the dashboard refused it (off the office Wi-Fi, a wrong PIN while linking, a phone already linked), and only the audit row is written |
+| anything without that token | exactly as before. An `employee_id` still picks nobody, so the old cards gain nothing |
+
+App punches go through their own **Append row (app)** / **Update row (app)**
+(same settings as the QR pair) so the answer can be JSON instead of a page;
+both feed the same pivot branch. `Decide` makes the dashboard's checks again
+against the sheet as it stands: refuses a second clock-in while today's shift
+is open, and refuses a clock-out whose open row is from an earlier day and
+more than 12 hours old — closing that from a phone left on its clocked-in
+screen would end Monday's shift on Friday. (The QR still closes such a row
+with a blank total, as it always has.)
+
+**`Clock_Audit`** — a tab with the header row
+`Date | Time | Employee | Action | IP | Presence | Enforcing | Note` — gets one
+row per app punch or refusal, from **Write Audit** after the answer has gone
+back. It has `onError: continueRegularOutput`: a missing tab or a Sheets error
+there never touches the punch. It is how the office address in the
+dashboard's `CLOCK_ALLOWED_IPS` is checked before `CLOCK_ENFORCE` turns anyone
+away.
+
+**`QR_PUNCHES`**, a constant at the top of `Decide`, retires the QR once
+everybody has linked a phone. Set to `false`, a request without the token gets
+**Respond QR Retired** ("The clock is on your phone now") and records nothing.
+Left on, the old link would walk round the office Wi-Fi check.
+
+The roster workflow keeps the phone links, in two new `Employees` columns:
+**F `phone`**, the SHA-256 of the phone's secret (never the secret), and
+**G `phone_linked`**, the day it was linked, both written as text. Its `Plan`
+gains `linkPhone {id, hash}` — refused with a `flag` (`not-found`, `inactive`,
+`already-linked`, `invalid`) that the dashboard reads, checked against the
+sheet at write time so two phones racing for one person can't both win — and
+`resetPhone {id}`, which clears F:G. `Read Roster` now reads A:G; `add` still
+writes A:E only.
+
+### Applying the Clock app changes
+
+1. In the sheet: add headers **F `phone`** and **G `phone_linked`** to
+   `Employees`, and a tab **`Clock_Audit`** with the eight headers above.
+2. Fetch both live workflows, run `patch_clock` and `patch_roster` from
+   `clock_app_patch.py` on them, put the real token in place of
+   `YOUR_CLOCK_TOKEN` in `Decide`, syntax-check the Code nodes, and push.
+   New nodes copy their credentials and spreadsheet from the live nodes
+   beside them. Each patch refuses a workflow that has changed since it was
+   written, rather than half-apply.
+3. Set `CLOCK_TOKEN` (the same value) in the dashboard's environment, and
+   `CLOCK_ALLOWED_IPS` once the office address is measured. Leave
+   `CLOCK_ENFORCE` unset.
+4. Link a phone, punch in and out, and check Sheet1, Sheet2 and `Clock_Audit`.
+5. Re-export both workflows (redacted), and merge this branch.
+
 ## Known limits
 
 - **Four-digit PINs, no lockout.** Nothing slows down somebody trying PINs
@@ -191,6 +255,7 @@ Placeholders replace anything that grants access or names a live resource:
 | `YOUR_SPREADSHEET_ID` | the time log spreadsheet |
 | `YOUR_CREDENTIAL_ID`, `YOUR_CREDENTIAL_NAME` | n8n Google credential refs |
 | `YOUR_ROSTER_TOKEN` | the roster webhook's shared secret (`ROSTER_TOKEN`) |
+| `YOUR_CLOCK_TOKEN` | the clock's app-mode secret (`CLOCK_TOKEN`), in `Decide` |
 
 Importing this file will not work until those are filled in. That is deliberate
 — this repo is public, and the webhook path is enough on its own to write to
@@ -205,5 +270,5 @@ curl -H "X-N8N-API-KEY: $N8N_API_KEY" \
   "$N8N_BASE_URL/api/v1/workflows/$N8N_WORKFLOW_ID"
 ```
 
-Both variables are in `.env.example`. Redact the four values above before
+Both variables are in `.env.example`. Redact the values above before
 committing the result.

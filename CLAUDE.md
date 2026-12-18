@@ -44,11 +44,16 @@ opens the clock. The per-person cards `qr` prints still lead there, but the
 start with 0: they are written as text, and every reader pads a short value
 back to four digits because Sheets keeps a typed 0482 as 482.
 
+The dashboard's Clock app (`/clock`) is the other way in: a phone linked once
+by PIN punches by `employee_id`, which the clock trusts only with the
+`CLOCK_TOKEN` header. See `docs/n8n/README.md`, *The Clock app*.
+
 ### The sheet
 
 ```
 Sheet1      A Date | B Employee | C Time_in | D Time_out | E Total_hours
 Employees   A employee_id | B name | C daily_target_hours | D pin | E active
+            | F phone | G phone_linked      (the Clock app's phone links)
 ```
 
 `Sheet1` joins to `Employees` **by name**, so nobody is deleted from the
