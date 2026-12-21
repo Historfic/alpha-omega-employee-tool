@@ -137,10 +137,13 @@ there never touches the punch. It is how the office address in the
 dashboard's `CLOCK_ALLOWED_IPS` is checked before `CLOCK_ENFORCE` turns anyone
 away.
 
-**`QR_PUNCHES`**, a constant at the top of `Decide`, retires the QR once
-everybody has linked a phone. Set to `false`, a request without the token gets
-**Respond QR Retired** ("The clock is on your phone now") and records nothing.
-Left on, the old link would walk round the office Wi-Fi check.
+**`QR_PUNCHES`**, a constant at the top of `Decide`, retires the QR. **It has
+been `false` since 2026-12-21**, the owner's decision: a request without the
+token gets **Respond QR Retired** ("The clock is on your phone now") and
+records nothing, whatever PIN it carries. Left on, the old link would walk
+round the office Wi-Fi check, and a PIN anybody can be told would punch for its
+owner. The PIN code paths are still in `Decide`, dormant, so setting it back to
+`true` restores the QR in one edit.
 
 The roster workflow keeps the phone links, in two new `Employees` columns:
 **F `phone`**, the SHA-256 of the phone's secret (never the secret), and
